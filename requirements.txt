@@ -1,0 +1,6 @@
+pandas==2.3.3
+pyspark==4.3.0
+pyarrow==26.0.1
+matplotlib==3.11.2
+seaborn==0.13.2
+jupyter
