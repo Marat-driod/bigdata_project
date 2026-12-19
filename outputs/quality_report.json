@@ -1,0 +1,19 @@
+{
+  "rows_raw": 112650,
+  "after_drop_nulls": 112650,
+  "after_drop_duplicates": 112650,
+  "after_price_positive": 112650,
+  "after_only_delivered": 110197,
+  "nulls_in_clean": {
+    "order_id": 0,
+    "order_item_id": 0,
+    "timestamp": 0,
+    "category": 0,
+    "quantity": 0,
+    "unit_price": 0,
+    "order_status": 0,
+    "revenue": 0,
+    "order_date": 0,
+    "year_month": 0
+  }
+}

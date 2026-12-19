@@ -1,0 +1,591 @@
+{
+ "cells": [
+  {
+   "cell_type": "code",
+   "execution_count": 1,
+   "id": "a13eb88f-211f-4680-bd72-6250f7145d38",
+   "metadata": {},
+   "outputs": [
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "orders строк: 99441 колонок: 8\n",
+      "items строк: 112650 колонок: 7\n",
+      "products строк: 32951 колонок: 9\n",
+      "trans строк: 71 колонок: 2\n"
+     ]
+    }
+   ],
+   "source": [
+    "import os, sys\n",
+    "os.environ[\"PYSPARK_PYTHON\"] = sys.executable\n",
+    "os.environ[\"PYSPARK_DRIVER_PYTHON\"] = sys.executable\n",
+    "\n",
+    "from pyspark.sql import SparkSession\n",
+    "\n",
+    "spark = (SparkSession.builder\n",
+    "         .master(\"local[*]\")\n",
+    "         .appName(\"olist_project\")\n",
+    "         .config(\"spark.driver.memory\", \"4g\")\n",
+    "         .config(\"spark.python.unix.domain.socket.enabled\", \"false\")\n",
+    "         .config(\"spark.sql.session.timeZone\", \"UTC\")\n",
+    "         .getOrCreate())\n",
+    "spark.sparkContext.setLogLevel(\"ERROR\")\n",
+    "\n",
+    "RAW = \"../data/raw/\"\n",
+    "orders   = spark.read.csv(RAW + \"olist_orders_dataset.csv\", header=True, inferSchema=True)\n",
+    "items    = spark.read.csv(RAW + \"olist_order_items_dataset.csv\", header=True, inferSchema=True)\n",
+    "products = spark.read.csv(RAW + \"olist_products_dataset.csv\", header=True, inferSchema=True)\n",
+    "trans    = spark.read.csv(RAW + \"product_category_name_translation.csv\", header=True, inferSchema=True)\n",
+    "\n",
+    "for name, df in [(\"orders\", orders), (\"items\", items), (\"products\", products), (\"trans\", trans)]:\n",
+    "    print(name, \"строк:\", df.count(), \"колонок:\", len(df.columns))"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 2,
+   "id": "bc73ca8c-0c1a-49e8-aec3-d915dd2a0114",
+   "metadata": {},
+   "outputs": [
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "root\n",
+      " |-- order_id: string (nullable = true)\n",
+      " |-- timestamp: timestamp (nullable = true)\n",
+      " |-- category: string (nullable = false)\n",
+      " |-- quantity: integer (nullable = false)\n",
+      " |-- unit_price: double (nullable = true)\n",
+      " |-- order_status: string (nullable = true)\n",
+      "\n",
+      "+--------------------------------+-------------------+----------+--------+----------+------------+\n",
+      "|order_id                        |timestamp          |category  |quantity|unit_price|order_status|\n",
+      "+--------------------------------+-------------------+----------+--------+----------+------------+\n",
+      "|e481f51cbdc54678b7cc49136f2d6af7|2017-10-02 10:56:33|housewares|1       |29.99     |delivered   |\n",
+      "|53cdb2fc8bc7dce0b6741e2150273451|2018-07-24 20:41:37|perfumery |1       |118.7     |delivered   |\n",
+      "|47770eb9100c2d0c44946d9cf07ec65d|2018-08-08 08:38:49|auto      |1       |159.9     |delivered   |\n",
+      "|949d5b44dbf5de918fe9c16f97b45f8a|2017-11-18 19:28:06|pet_shop  |1       |45.0      |delivered   |\n",
+      "|ad21c59c0840e6cb83a9ceb5573f8159|2018-02-13 21:18:39|stationery|1       |19.9      |delivered   |\n",
+      "+--------------------------------+-------------------+----------+--------+----------+------------+\n",
+      "only showing top 5 rows\n",
+      "строк: 112650\n",
+      "+--------------------+-----+\n",
+      "|            category|count|\n",
+      "+--------------------+-----+\n",
+      "|      bed_bath_table|11115|\n",
+      "|       health_beauty| 9670|\n",
+      "|      sports_leisure| 8641|\n",
+      "|     furniture_decor| 8334|\n",
+      "|computers_accesso...| 7827|\n",
+      "+--------------------+-----+\n",
+      "only showing top 5 rows\n"
+     ]
+    }
+   ],
+   "source": [
+    "from pyspark.sql import functions as F\n",
+    "\n",
+    "sales = (items\n",
+    "    .join(orders, \"order_id\")\n",
+    "    .join(products, \"product_id\", \"left\")\n",
+    "    .join(trans, \"product_category_name\", \"left\")\n",
+    "    .select(\n",
+    "        \"order_id\",\n",
+    "        F.col(\"order_purchase_timestamp\").alias(\"timestamp\"),\n",
+    "        F.coalesce(\"product_category_name_english\", F.lit(\"unknown\")).alias(\"category\"),\n",
+    "        F.lit(1).alias(\"quantity\"),\n",
+    "        F.col(\"price\").alias(\"unit_price\"),\n",
+    "        \"order_status\")\n",
+    ")\n",
+    "\n",
+    "sales.printSchema()\n",
+    "sales.show(5, truncate=False)\n",
+    "print(\"строк:\", sales.count())\n",
+    "sales.groupBy(\"category\").count().orderBy(F.desc(\"count\")).show(5)"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 3,
+   "id": "a742c6fe-1183-48c8-bcbe-14cc3d45edfe",
+   "metadata": {},
+   "outputs": [
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "Период данных:\n",
+      "+-------------------+-------------------+\n",
+      "|min(timestamp)     |max(timestamp)     |\n",
+      "+-------------------+-------------------+\n",
+      "|2016-09-04 21:15:19|2018-09-03 09:06:57|\n",
+      "+-------------------+-------------------+\n",
+      "\n",
+      "Статусы заказов:\n",
+      "+------------+------+\n",
+      "|order_status| count|\n",
+      "+------------+------+\n",
+      "|   delivered|110197|\n",
+      "|     shipped|  1185|\n",
+      "|    canceled|   542|\n",
+      "|    invoiced|   359|\n",
+      "|  processing|   357|\n",
+      "| unavailable|     7|\n",
+      "|    approved|     3|\n",
+      "+------------+------+\n",
+      "\n",
+      "Пропуски по колонкам:\n",
+      "+--------+---------+--------+--------+----------+------------+\n",
+      "|order_id|timestamp|category|quantity|unit_price|order_status|\n",
+      "+--------+---------+--------+--------+----------+------------+\n",
+      "|       0|        0|       0|       0|         0|           0|\n",
+      "+--------+---------+--------+--------+----------+------------+\n",
+      "\n",
+      "Цена: мин / макс / средняя:\n",
+      "+---------------+---------------+-------------------------+\n",
+      "|min(unit_price)|max(unit_price)|round(avg(unit_price), 2)|\n",
+      "+---------------+---------------+-------------------------+\n",
+      "|           0.85|         6735.0|                   120.65|\n",
+      "+---------------+---------------+-------------------------+\n",
+      "\n"
+     ]
+    }
+   ],
+   "source": [
+    "print(\"Период данных:\")\n",
+    "sales.agg(F.min(\"timestamp\"), F.max(\"timestamp\")).show(truncate=False)\n",
+    "\n",
+    "print(\"Статусы заказов:\")\n",
+    "sales.groupBy(\"order_status\").count().orderBy(F.desc(\"count\")).show()\n",
+    "\n",
+    "print(\"Пропуски по колонкам:\")\n",
+    "sales.select([F.sum(F.col(c).isNull().cast(\"int\")).alias(c) for c in sales.columns]).show()\n",
+    "\n",
+    "print(\"Цена: мин / макс / средняя:\")\n",
+    "sales.agg(F.min(\"unit_price\"), F.max(\"unit_price\"), F.round(F.avg(\"unit_price\"), 2)).show()"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 4,
+   "id": "051d84df-adcb-4dc8-8334-4ae4e7f20e81",
+   "metadata": {},
+   "outputs": [
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "+-------+-----+---------+\n",
+      "|  month|items|  revenue|\n",
+      "+-------+-----+---------+\n",
+      "|2016-09|    6|    267.0|\n",
+      "|2016-10|  363|  49508.0|\n",
+      "|2016-12|    1|     11.0|\n",
+      "|2017-01|  955| 120313.0|\n",
+      "|2017-02| 1951| 247303.0|\n",
+      "|2017-03| 3000| 374344.0|\n",
+      "|2017-04| 2684| 359927.0|\n",
+      "|2017-05| 4136| 506071.0|\n",
+      "|2017-06| 3583| 433039.0|\n",
+      "|2017-07| 4519| 498031.0|\n",
+      "|2017-08| 4910| 573972.0|\n",
+      "|2017-09| 4831| 624402.0|\n",
+      "|2017-10| 5322| 664219.0|\n",
+      "|2017-11| 8665|1010271.0|\n",
+      "|2017-12| 6308| 743914.0|\n",
+      "|2018-01| 8208| 950030.0|\n",
+      "|2018-02| 7672| 844179.0|\n",
+      "|2018-03| 8217| 983213.0|\n",
+      "|2018-04| 7975| 996648.0|\n",
+      "|2018-05| 7925| 996518.0|\n",
+      "|2018-06| 7078| 865124.0|\n",
+      "|2018-07| 7092| 895507.0|\n",
+      "|2018-08| 7248| 854686.0|\n",
+      "|2018-09|    1|    145.0|\n",
+      "+-------+-----+---------+\n",
+      "\n"
+     ]
+    }
+   ],
+   "source": [
+    "monthly = (sales\n",
+    "    .withColumn(\"month\", F.date_format(\"timestamp\", \"yyyy-MM\"))\n",
+    "    .groupBy(\"month\")\n",
+    "    .agg(F.count(\"*\").alias(\"items\"),\n",
+    "         F.round(F.sum(\"unit_price\"), 0).alias(\"revenue\"))\n",
+    "    .orderBy(\"month\"))\n",
+    "monthly.show(30)"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 5,
+   "id": "65cb862b-4492-444e-b6d0-d721b9b6a1df",
+   "metadata": {},
+   "outputs": [
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "CSV (4 исходные таблицы), МБ: 33.83\n",
+      "Parquet (итоговая таблица sales), МБ: 4.4\n"
+     ]
+    }
+   ],
+   "source": [
+    "import os\n",
+    "\n",
+    "os.makedirs(\"../data/processed\", exist_ok=True)\n",
+    "OUT = \"../data/processed/sales.parquet\"\n",
+    "\n",
+    "sales.toPandas().to_parquet(OUT, index=False)\n",
+    "\n",
+    "csv_mb = sum(os.path.getsize(\"../data/raw/\" + f) for f in\n",
+    "             [\"olist_orders_dataset.csv\", \"olist_order_items_dataset.csv\",\n",
+    "              \"olist_products_dataset.csv\", \"product_category_name_translation.csv\"]) / 1024 / 1024\n",
+    "print(\"CSV (4 исходные таблицы), МБ:\", round(csv_mb, 2))\n",
+    "print(\"Parquet (итоговая таблица sales), МБ:\", round(os.path.getsize(OUT) / 1024 / 1024, 2))"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 6,
+   "id": "5c6b1b77-6848-4b69-9ed0-1c5cfaebe66b",
+   "metadata": {},
+   "outputs": [
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "Время MapReduce (RDD): 13.06 сек\n",
+      "Время DataFrame: 2.62 сек\n",
+      "Категорий: 72 и 72\n",
+      "Расхождений между подходами: 0\n"
+     ]
+    }
+   ],
+   "source": [
+    "import time\n",
+    "\n",
+    "delivered = sales.filter(F.col(\"order_status\") == \"delivered\")\n",
+    "\n",
+    "# Подход 1: MapReduce (RDD)\n",
+    "t0 = time.time()\n",
+    "mr = (delivered.rdd\n",
+    "      .map(lambda r: (r[\"category\"], r[\"quantity\"] * r[\"unit_price\"]))  # Map\n",
+    "      .reduceByKey(lambda a, b: a + b)                                  # Reduce\n",
+    "      .collect())\n",
+    "t_mr = time.time() - t0\n",
+    "mr_dict = {k: round(v, 2) for k, v in mr}\n",
+    "\n",
+    "# Подход 2: Spark DataFrame\n",
+    "t0 = time.time()\n",
+    "sp = (delivered.groupBy(\"category\")\n",
+    "      .agg(F.sum(F.col(\"quantity\") * F.col(\"unit_price\")).alias(\"revenue\"))\n",
+    "      .collect())\n",
+    "t_sp = time.time() - t0\n",
+    "sp_dict = {r[\"category\"]: round(r[\"revenue\"], 2) for r in sp}\n",
+    "\n",
+    "print(\"Время MapReduce (RDD):\", round(t_mr, 2), \"сек\")\n",
+    "print(\"Время DataFrame:\", round(t_sp, 2), \"сек\")\n",
+    "print(\"Категорий:\", len(mr_dict), \"и\", len(sp_dict))\n",
+    "diff = [k for k in mr_dict if abs(mr_dict[k] - sp_dict.get(k, 0)) > 0.05]\n",
+    "print(\"Расхождений между подходами:\", len(diff))"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 7,
+   "id": "219d1819-6f83-4e9c-b60c-673efc3ae938",
+   "metadata": {},
+   "outputs": [
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "Строк в увеличенной таблице: 2203940\n",
+      "MapReduce (RDD): 15.97 сек\n",
+      "DataFrame: 1.65 сек\n",
+      "Расхождений: 0\n"
+     ]
+    }
+   ],
+   "source": [
+    "FACTOR = 20\n",
+    "big = delivered.crossJoin(spark.range(FACTOR)).cache()\n",
+    "print(\"Строк в увеличенной таблице:\", big.count())\n",
+    "\n",
+    "def run_mr(df):\n",
+    "    t0 = time.time()\n",
+    "    r = (df.rdd.map(lambda r: (r[\"category\"], r[\"quantity\"] * r[\"unit_price\"]))\n",
+    "           .reduceByKey(lambda a, b: a + b).collect())\n",
+    "    return time.time() - t0, {k: round(v, 2) for k, v in r}\n",
+    "\n",
+    "def run_df(df):\n",
+    "    t0 = time.time()\n",
+    "    r = (df.groupBy(\"category\")\n",
+    "           .agg(F.sum(F.col(\"quantity\") * F.col(\"unit_price\")).alias(\"revenue\")).collect())\n",
+    "    return time.time() - t0, {x[\"category\"]: round(x[\"revenue\"], 2) for x in r}\n",
+    "\n",
+    "t1, d1 = run_mr(big)\n",
+    "t2, d2 = run_df(big)\n",
+    "print(\"MapReduce (RDD):\", round(t1, 2), \"сек\")\n",
+    "print(\"DataFrame:\", round(t2, 2), \"сек\")\n",
+    "print(\"Расхождений:\", len([k for k in d1 if abs(d1[k] - d2.get(k, 0)) > 1]))"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 8,
+   "id": "9f682569-c7c8-443d-90df-2f3e7519857a",
+   "metadata": {},
+   "outputs": [
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "Дней в анализе: 602 | пиковых дней: 31\n",
+      "       day  orders\n",
+      "2017-11-24    1166\n",
+      "2018-08-06     372\n",
+      "2018-05-07     371\n",
+      "2018-05-14     364\n",
+      "2018-07-31     320\n",
+      "2018-02-28     312\n",
+      "2018-07-23     305\n",
+      "2018-07-18     305\n"
+     ]
+    }
+   ],
+   "source": [
+    "events = sales.select(\"order_id\", \"timestamp\").dropDuplicates([\"order_id\"])\n",
+    "\n",
+    "daily = (events\n",
+    "    .groupBy(F.window(\"timestamp\", \"1 day\").alias(\"w\"))\n",
+    "    .agg(F.count(\"*\").alias(\"orders\"))\n",
+    "    .select(F.col(\"w.start\").alias(\"day\"), \"orders\")\n",
+    "    .orderBy(\"day\"))\n",
+    "\n",
+    "pdf = daily.toPandas()\n",
+    "pdf = pdf[(pdf[\"day\"] >= \"2017-01-01\") & (pdf[\"day\"] < \"2018-08-30\")].copy()\n",
+    "\n",
+    "pdf[\"mean30\"] = pdf[\"orders\"].rolling(30, min_periods=14).mean().shift(1)\n",
+    "pdf[\"std30\"]  = pdf[\"orders\"].rolling(30, min_periods=14).std().shift(1)\n",
+    "pdf[\"peak\"]   = pdf[\"orders\"] > pdf[\"mean30\"] + 2 * pdf[\"std30\"]\n",
+    "\n",
+    "print(\"Дней в анализе:\", len(pdf), \"| пиковых дней:\", int(pdf[\"peak\"].sum()))\n",
+    "print(pdf[pdf[\"peak\"]].sort_values(\"orders\", ascending=False)[[\"day\", \"orders\"]].head(8).to_string(index=False))"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 9,
+   "id": "bc3789b8-0b96-4ef4-b290-848a123fd878",
+   "metadata": {},
+   "outputs": [
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "Writing ../src/etl.py\n"
+     ]
+    }
+   ],
+   "source": [
+    "%%writefile ../src/etl.py\n",
+    "import os, sys, json\n",
+    "from pathlib import Path\n",
+    "os.environ[\"PYSPARK_PYTHON\"] = sys.executable\n",
+    "os.environ[\"PYSPARK_DRIVER_PYTHON\"] = sys.executable\n",
+    "from pyspark.sql import SparkSession, functions as F\n",
+    "\n",
+    "ROOT = Path(__file__).resolve().parents[1]\n",
+    "RAW = ROOT / \"data\" / \"raw\"\n",
+    "OUT = ROOT / \"data\" / \"processed\" / \"sales_clean.parquet\"\n",
+    "REPORT = ROOT / \"outputs\" / \"quality_report.json\"\n",
+    "\n",
+    "spark = (SparkSession.builder.master(\"local[*]\").appName(\"olist_etl\")\n",
+    "         .config(\"spark.driver.memory\", \"4g\")\n",
+    "         .config(\"spark.python.unix.domain.socket.enabled\", \"false\")\n",
+    "         .config(\"spark.sql.session.timeZone\", \"UTC\").getOrCreate())\n",
+    "spark.sparkContext.setLogLevel(\"ERROR\")\n",
+    "\n",
+    "def read(name):\n",
+    "    return spark.read.csv((RAW / name).as_posix(), header=True, inferSchema=True)\n",
+    "\n",
+    "# EXTRACT\n",
+    "orders = read(\"olist_orders_dataset.csv\")\n",
+    "items = read(\"olist_order_items_dataset.csv\")\n",
+    "products = read(\"olist_products_dataset.csv\")\n",
+    "trans = read(\"product_category_name_translation.csv\")\n",
+    "\n",
+    "sales = (items.join(orders, \"order_id\")\n",
+    "         .join(products, \"product_id\", \"left\")\n",
+    "         .join(trans, \"product_category_name\", \"left\")\n",
+    "         .select(\"order_id\", \"order_item_id\",\n",
+    "                 F.col(\"order_purchase_timestamp\").alias(\"timestamp\"),\n",
+    "                 F.coalesce(\"product_category_name_english\", F.lit(\"unknown\")).alias(\"category\"),\n",
+    "                 F.lit(1).alias(\"quantity\"),\n",
+    "                 F.col(\"price\").alias(\"unit_price\"),\n",
+    "                 \"order_status\"))\n",
+    "\n",
+    "# TRANSFORM + проверки качества\n",
+    "report = {\"rows_raw\": sales.count()}\n",
+    "step = sales.dropna(subset=[\"order_id\", \"timestamp\", \"unit_price\"])\n",
+    "report[\"after_drop_nulls\"] = step.count()\n",
+    "step = step.dropDuplicates([\"order_id\", \"order_item_id\"])\n",
+    "report[\"after_drop_duplicates\"] = step.count()\n",
+    "step = step.filter(F.col(\"unit_price\") > 0)\n",
+    "report[\"after_price_positive\"] = step.count()\n",
+    "step = step.filter(F.col(\"order_status\") == \"delivered\")\n",
+    "report[\"after_only_delivered\"] = step.count()\n",
+    "\n",
+    "clean = (step.withColumn(\"revenue\", F.col(\"quantity\") * F.col(\"unit_price\"))\n",
+    "         .withColumn(\"order_date\", F.to_date(\"timestamp\"))\n",
+    "         .withColumn(\"year_month\", F.date_format(\"timestamp\", \"yyyy-MM\")))\n",
+    "\n",
+    "nulls = clean.select([F.sum(F.col(c).isNull().cast(\"int\")).alias(c) for c in clean.columns]).first().asDict()\n",
+    "report[\"nulls_in_clean\"] = nulls\n",
+    "assert report[\"after_only_delivered\"] > 0, \"Пустой результат\"\n",
+    "assert sum(nulls.values()) == 0, \"В чистой таблице остались пропуски\"\n",
+    "\n",
+    "# LOAD\n",
+    "os.makedirs(OUT.parent, exist_ok=True)\n",
+    "os.makedirs(REPORT.parent, exist_ok=True)\n",
+    "clean.toPandas().to_parquet(OUT, index=False)\n",
+    "REPORT.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding=\"utf-8\")\n",
+    "print(json.dumps(report, indent=2, ensure_ascii=False))\n",
+    "print(\"Готово:\", OUT)\n",
+    "spark.stop()"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 10,
+   "id": "4b272921-d988-411c-937e-8c08374f567c",
+   "metadata": {},
+   "outputs": [
+    {
+     "name": "stdout",
+     "output_type": "stream",
+     "text": [
+      "Writing ../src/charts.py\n"
+     ]
+    }
+   ],
+   "source": [
+    "%%writefile ../src/charts.py\n",
+    "from pathlib import Path\n",
+    "import pandas as pd\n",
+    "import matplotlib\n",
+    "matplotlib.use(\"Agg\")\n",
+    "import matplotlib.pyplot as plt\n",
+    "import seaborn as sns\n",
+    "\n",
+    "ROOT = Path(__file__).resolve().parents[1]\n",
+    "df = pd.read_parquet(ROOT / \"data\" / \"processed\" / \"sales_clean.parquet\")\n",
+    "OUT = ROOT / \"outputs\"\n",
+    "OUT.mkdir(exist_ok=True)\n",
+    "sns.set_theme(style=\"whitegrid\")\n",
+    "df[\"timestamp\"] = pd.to_datetime(df[\"timestamp\"])\n",
+    "\n",
+    "# 1. Выручка по месяцам (без неполных месяцев)\n",
+    "m = df[(df.year_month >= \"2017-01\") & (df.year_month <= \"2018-08\")]\n",
+    "monthly = m.groupby(\"year_month\")[\"revenue\"].sum() / 1e3\n",
+    "fig, ax = plt.subplots(figsize=(10, 4.5))\n",
+    "ax.plot(monthly.index, monthly.values, marker=\"o\")\n",
+    "ax.set_title(\"Выручка по месяцам, тыс. реалов (доставленные заказы)\")\n",
+    "ax.tick_params(axis=\"x\", rotation=90)\n",
+    "fig.tight_layout(); fig.savefig(OUT / \"1_revenue_by_month.png\", dpi=150); plt.close(fig)\n",
+    "\n",
+    "# 2. Топ-10 категорий по выручке\n",
+    "cat = df.groupby(\"category\")[\"revenue\"].sum().sort_values(ascending=False)\n",
+    "top10 = (cat.head(10) / 1e3).sort_values()\n",
+    "fig, ax = plt.subplots(figsize=(9, 5))\n",
+    "ax.barh(top10.index, top10.values)\n",
+    "ax.set_title(\"Топ-10 категорий по выручке, тыс. реалов\")\n",
+    "fig.tight_layout(); fig.savefig(OUT / \"2_top_categories.png\", dpi=150); plt.close(fig)\n",
+    "\n",
+    "# 3. Заказы по дням и пиковые дни\n",
+    "orders = df.drop_duplicates(\"order_id\").copy()\n",
+    "d = orders.groupby(pd.to_datetime(orders[\"order_date\"])).size()\n",
+    "d = d[(d.index >= \"2017-01-01\") & (d.index < \"2018-08-30\")]\n",
+    "mean30 = d.rolling(30, min_periods=14).mean().shift(1)\n",
+    "std30 = d.rolling(30, min_periods=14).std().shift(1)\n",
+    "peak = d[d > mean30 + 2 * std30]\n",
+    "fig, ax = plt.subplots(figsize=(10, 4.5))\n",
+    "ax.plot(d.index, d.values, lw=1)\n",
+    "ax.scatter(peak.index, peak.values, color=\"red\", s=18, label=\"пиковые дни\")\n",
+    "ax.annotate(\"24.11.2017\", (d.idxmax(), d.max()), xytext=(10, -5), textcoords=\"offset points\")\n",
+    "ax.set_title(\"Заказы по дням и пиковые дни\"); ax.legend()\n",
+    "fig.tight_layout(); fig.savefig(OUT / \"3_daily_orders_peaks.png\", dpi=150); plt.close(fig)\n",
+    "\n",
+    "# 4. Нагрузка: час x день недели\n",
+    "orders[\"hour\"] = orders[\"timestamp\"].dt.hour\n",
+    "orders[\"weekday\"] = orders[\"timestamp\"].dt.dayofweek\n",
+    "heat = orders.pivot_table(index=\"weekday\", columns=\"hour\", values=\"order_id\", aggfunc=\"count\")\n",
+    "heat.index = [\"Пн\", \"Вт\", \"Ср\", \"Чт\", \"Пт\", \"Сб\", \"Вс\"]\n",
+    "fig, ax = plt.subplots(figsize=(10, 4))\n",
+    "sns.heatmap(heat, cmap=\"YlOrRd\", ax=ax)\n",
+    "ax.set_title(\"Число заказов: день недели и час\")\n",
+    "fig.tight_layout(); fig.savefig(OUT / \"4_heatmap_hour_weekday.png\", dpi=150); plt.close(fig)\n",
+    "\n",
+    "# 5. Цены по топ-8 категориям\n",
+    "top8 = list(cat.head(8).index)\n",
+    "fig, ax = plt.subplots(figsize=(10, 5))\n",
+    "sns.boxplot(data=df[df.category.isin(top8)], x=\"category\", y=\"unit_price\", order=top8, showfliers=False, ax=ax)\n",
+    "ax.set_title(\"Распределение цен в топ-8 категориях\")\n",
+    "ax.tick_params(axis=\"x\", rotation=45)\n",
+    "fig.tight_layout(); fig.savefig(OUT / \"5_price_by_category.png\", dpi=150); plt.close(fig)\n",
+    "\n",
+    "# Числа для рекомендаций\n",
+    "print(\"Доля топ-5 категорий в выручке, %:\", round(cat.head(5).sum() / cat.sum() * 100, 1))\n",
+    "mm = df.groupby(\"year_month\")[\"revenue\"].sum()\n",
+    "print(\"Рост ноя-2017 к окт-2017, %:\", round((mm[\"2017-11\"] / mm[\"2017-10\"] - 1) * 100, 1))\n",
+    "print(\"Пиковый час:\", int(heat.sum().idxmax()), \"| пиковый день недели:\", heat.sum(axis=1).idxmax())\n",
+    "print(\"Пиковых дней:\", len(peak))\n",
+    "print(\"Графики сохранены в\", OUT)"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "6950bc5d-a6d6-4d73-b5c4-3da86851eb89",
+   "metadata": {},
+   "outputs": [],
+   "source": []
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "253f2b83-b6b6-447c-bde5-d9f334e2a294",
+   "metadata": {},
+   "outputs": [],
+   "source": []
+  }
+ ],
+ "metadata": {
+  "kernelspec": {
+   "display_name": "Python 3 (ipykernel)",
+   "language": "python",
+   "name": "python3"
+  },
+  "language_info": {
+   "codemirror_mode": {
+    "name": "ipython",
+    "version": 3
+   },
+   "file_extension": ".py",
+   "mimetype": "text/x-python",
+   "name": "python",
+   "nbconvert_exporter": "python",
+   "pygments_lexer": "ipython3",
+   "version": "3.14.3"
+  }
+ },
+ "nbformat": 4,
+ "nbformat_minor": 5
+}
